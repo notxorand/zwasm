@@ -31,6 +31,8 @@ pub const ImportItem = struct {
 pub const ExportItem = struct {
     name: []const u8,
     kind: ExternKind,
+    /// Function/table/memory/global index in the Wasm index space.
+    idx: u32,
 };
 
 /// Owned result of `Module.imports`; `deinit` frees the items + names.
@@ -264,6 +266,7 @@ pub const Module = struct {
             out[i] = .{
                 .name = try a.dupe(u8, e.name),
                 .kind = exportKind(e.kind),
+                .idx = e.idx,
             };
         }
         return .{ .arena = arena, .items = out };
