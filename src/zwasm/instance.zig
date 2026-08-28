@@ -394,6 +394,19 @@ pub const Instance = struct {
         rt.operand_len = op_base;
     }
 
+    /// Invoke a function by its full Wasm function index. Resolving an export
+    /// name is intentionally separate from invocation so hot callers can keep
+    /// the index and avoid reparsing the module on every JIT call.
+    pub fn invokeIdx(
+        self: *Instance,
+        func_idx: u32,
+        args: []const _zwasm.Value,
+        results: []_zwasm.Value,
+    ) InvokeError!void {
+        const jit = self.jitHandle() orelse return error.UnsupportedEngineSignature;
+        return self.invokeJitIdx(jit, func_idx, args, results);
+    }
+
     /// ADR-0200 — cast the Zone-1 `Instance.jit` opaque slot to the engine type
     /// at the Zone-3 boundary. Null for an interp-backed (or empty) instance.
     fn jitHandle(self: *Instance) ?*_runner.JitInstance {
@@ -416,7 +429,19 @@ pub const Instance = struct {
         const store = self.handle.store orelse return error.ExportNotFound;
         const alloc = _api_instance.storeAllocator(store) orelse return error.OutOfMemory;
 
-        const sig = jit.exportFuncSig(alloc, name) orelse return error.ExportNotFound;
+        const func_idx = _runner.findExportFunc(alloc, jit.wasm_bytes, name) catch return error.ExportNotFound;
+        return self.invokeJitIdx(jit, func_idx, args, results);
+    }
+
+    fn invokeJitIdx(
+        self: *Instance,
+        jit: *_runner.JitInstance,
+        func_idx: u32,
+        args: []const _zwasm.Value,
+        results: []_zwasm.Value,
+    ) InvokeError!void {
+        _ = self;
+        const sig = jit.funcSigByIdx(func_idx) orelse return error.ExportNotFound;
         if (args.len != sig.params.len) return error.ArgArityMismatch;
         if (results.len != sig.results.len) return error.ResultArityMismatch;
 
@@ -429,13 +454,13 @@ pub const Instance = struct {
         if (sig.results.len > 1) {
             if (results.len > 16) return error.UnsupportedEngineSignature;
             var rbuf: [16]_runner.TypedResult = undefined;
-            jit.invokeMulti(alloc, name, abuf[0..args.len], rbuf[0..results.len]) catch |err|
+            jit.invokeMultiIdx(func_idx, abuf[0..args.len], rbuf[0..results.len]) catch |err|
                 return mapJitErr(err, jit);
             for (results, 0..) |*r, i| r.* = typedResultToValue(rbuf[i]);
             return;
         }
 
-        const got = jit.invoke(alloc, name, abuf[0..args.len]) catch |err|
+        const got = jit.invokeIdx(func_idx, abuf[0..args.len]) catch |err|
             return mapJitErr(err, jit);
 
         if (sig.results.len == 0) return;
