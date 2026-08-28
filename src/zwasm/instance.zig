@@ -403,8 +403,37 @@ pub const Instance = struct {
         args: []const _zwasm.Value,
         results: []_zwasm.Value,
     ) InvokeError!void {
-        const jit = self.jitHandle() orelse return error.UnsupportedEngineSignature;
-        return self.invokeJitIdx(jit, func_idx, args, results);
+        if (self.jitHandle()) |jit| return self.invokeJitIdx(jit, func_idx, args, results);
+        const rt = self.handle.runtime orelse return error.ExportNotFound;
+        if (func_idx >= self.handle.func_ptrs_storage.len) return error.ExportNotFound;
+        const zfunc = self.handle.func_ptrs_storage[func_idx];
+        const sig = zfunc.sig;
+        if (args.len != sig.params.len) return error.ArgArityMismatch;
+        if (results.len != sig.results.len) return error.ResultArityMismatch;
+        const store = self.handle.store orelse return error.ExportNotFound;
+        const alloc = _api_instance.storeAllocator(store) orelse return error.OutOfMemory;
+        const locals = try alloc.alloc(_runtime_value.Value, sig.params.len + zfunc.locals.len);
+        defer alloc.free(locals);
+        for (locals) |*l| l.* = _runtime_value.Value.zero;
+        for (args, 0..) |a, idx| locals[idx] = _vc.zwasmToRuntime(a);
+        const op_base = rt.operand_len;
+        try rt.pushFrame(.{ .sig = sig, .locals = locals, .operand_base = op_base, .pc = 0, .func = zfunc });
+        _dispatch.run(rt, _api_instance.dispatchTable(), zfunc.instrs.items) catch |err| {
+            _ = rt.popFrame();
+            rt.operand_len = op_base;
+            return mapDispatchErr(err);
+        };
+        _ = rt.popFrame();
+        if (rt.operand_len < op_base + sig.results.len) {
+            rt.operand_len = op_base;
+            return error.ResultArityMismatch;
+        }
+        var i: usize = sig.results.len;
+        while (i > 0) {
+            i -= 1;
+            results[i] = _vc.runtimeToZwasm(rt.operand_buf[op_base + i], sig.results[i]);
+        }
+        rt.operand_len = op_base;
     }
 
     /// ADR-0200 — cast the Zone-1 `Instance.jit` opaque slot to the engine type
